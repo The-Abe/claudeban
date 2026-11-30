@@ -102,6 +102,26 @@ func (m boardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.col, m.row = nc, 0
 				}
 			}
+		case "n":
+			project := ""
+			if ok {
+				project = fm(sel.File, "project")
+			}
+			if project == "" {
+				project, _ = os.Getwd()
+			}
+			name := "new-draft-" + itoa(int(time.Now().Unix()))
+			f, err := createTask(name, project, "", "", "drafts", "true")
+			if err != nil {
+				m.msg = err.Error()
+				break
+			}
+			orig, _ := os.ReadFile(f)
+			ed := envOr("EDITOR", "nvim")
+			return m, tea.ExecProcess(exec.Command(ed, f), func(error) tea.Msg {
+				finishNew(f, orig)
+				return tickMsg(time.Now())
+			})
 		case "e":
 			if ok {
 				ed := envOr("EDITOR", "nvim")
