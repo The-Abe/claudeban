@@ -1,0 +1,169 @@
+// claudeban: a kanban-style task flow on top of tmux and Claude Code.
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const usage = `usage: claudeban <command>
+  init                          create the tasks directories
+  new -n NAME -p DIR [-s STATE] [-t TITLE] [-d DESC] [--no-worktree]   create a task (default state: drafts; description may come from stdin)
+  log <task> <message>          append a timestamped worklog entry
+  move <task> <state>           move a task (drafts todo progress waiting review done)
+  status                        list all tasks per state
+  watch                         watch todo/ and start Claude sessions (foreground)
+  board                         interactive board (hjkl, H/L move task, enter jump to window, e edit, q quit)
+  up                            run the watcher in the tmux session "Claude"
+env: CLAUDEBAN_HOME (default ~/.claudeban), CLAUDEBAN_SESSION (default Claude)
+`
+
+func die(format string, a ...any) {
+	fmt.Fprintf(os.Stderr, "claudeban: "+format+"\n", a...)
+	os.Exit(1)
+}
+
+func check(err error) {
+	if err != nil {
+		die("%v", err)
+	}
+}
+
+func main() {
+	args := os.Args[1:]
+	if len(args) == 0 {
+		fmt.Print(usage)
+		return
+	}
+	rest := args[1:]
+	switch args[0] {
+	case "init":
+		check(initDirs())
+		fmt.Println(tasksDir)
+	case "new":
+		cmdNew(rest)
+	case "log":
+		if len(rest) < 2 {
+			die("usage: claudeban log <task> <message>")
+		}
+		f, err := findTask(rest[0])
+		check(err)
+		check(logTo(f, strings.Join(rest[1:], " ")))
+	case "move":
+		if len(rest) != 2 {
+			die("usage: claudeban move <task> <state>")
+		}
+		if !validState(rest[1]) {
+			die("invalid state '%s' (one of: %s)", rest[1], strings.Join(states, " "))
+		}
+		f, err := findTask(rest[0])
+		check(err)
+		dest, err := moveTask(f, rest[1])
+		check(err)
+		fmt.Println(dest)
+	case "status":
+		check(initDirs())
+		for _, s := range states {
+			fmt.Println("== " + s)
+			for _, t := range listTasks(s) {
+				fmt.Printf("   %s  (%s)\n", t.Name, t.Project)
+			}
+		}
+	case "watch":
+		check(cmdWatch())
+	case "up":
+		check(cmdUp())
+	case "board":
+		check(cmdBoard())
+	default:
+		fmt.Print(usage)
+	}
+}
+
+func cmdNew(args []string) {
+	var name, project, desc, title string
+	state, worktree := "drafts", "auto"
+	for i := 0; i < len(args); i++ {
+		next := func() string {
+			if i+1 >= len(args) {
+				die("missing value for %s", args[i])
+			}
+			i++
+			return args[i]
+		}
+		switch args[i] {
+		case "-n", "--name":
+			name = next()
+		case "-p", "--project":
+			project = next()
+		case "-s", "--state":
+			state = next()
+		case "-t", "--title":
+			title = next()
+		case "-d", "--description":
+			desc = next()
+		case "--no-worktree":
+			worktree = "false"
+		default:
+			die("unknown option: %s", args[i])
+		}
+	}
+	if name == "" || project == "" {
+		die("usage: claudeban new -n NAME -p PROJECT_DIR [-s STATE] [-t TITLE] [-d DESCRIPTION] [--no-worktree]")
+	}
+	if !validState(state) {
+		die("invalid state '%s'", state)
+	}
+	if strings.HasPrefix(project, "~") {
+		project = os.Getenv("HOME") + project[1:]
+	}
+	project, err := filepath.Abs(project)
+	check(err)
+	if st, err := os.Stat(project); err != nil || !st.IsDir() {
+		die("project directory does not exist: %s", project)
+	}
+	if desc == "" {
+		if st, _ := os.Stdin.Stat(); st.Mode()&os.ModeCharDevice != 0 {
+			die("no description given (-d or stdin)")
+		}
+		b, err := io.ReadAll(os.Stdin)
+		check(err)
+		desc = strings.TrimRight(string(b), "\n")
+	}
+	check(initDirs())
+	sl := slug(name)
+	for _, s := range states {
+		if _, err := os.Stat(filepath.Join(tasksDir, s, sl+".md")); err == nil {
+			die("task already exists in %s", s)
+		}
+	}
+	if title == "" {
+		title = name
+	}
+	ts := now()
+	body := fmt.Sprintf(`---
+name: %s
+project: %s
+worktree: %s
+workdir:
+session:
+created: %s
+---
+
+# %s
+
+## Description
+
+%s
+
+## Worklog
+
+- %s: created in %s
+`, name, project, worktree, ts, title, desc, ts, state)
+	f := filepath.Join(tasksDir, state, sl+".md")
+	check(os.WriteFile(f, []byte(body), 0o644))
+	fmt.Println(f)
+}
