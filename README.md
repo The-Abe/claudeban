@@ -12,7 +12,7 @@ Requires `tmux`, `claude` and Go (to build).
 
 ```sh
 ./install.sh      # builds bin/claudeban, symlinks it and the skill, creates the task dirs
-claudeban up      # starts the watcher in tmux session "Claude"
+claudeban up      # starts the watcher in the background (claudeban down stops it)
 ```
 
 Set `CLAUDEBAN_HOME` to use another location than `~/.claudeban`.

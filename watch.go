@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -198,21 +200,74 @@ func cmdWatch() error {
 	}
 }
 
+func pidFile() string { return filepath.Join(home, "watch.pid") }
+
+// watcherPID returns the pid of the running background watcher, or 0.
+func watcherPID() int {
+	b, err := os.ReadFile(pidFile())
+	if err != nil {
+		return 0
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	if syscall.Kill(pid, 0) != nil {
+		return 0
+	}
+	if c, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); err == nil && !strings.Contains(string(c), "watch") {
+		return 0
+	}
+	return pid
+}
+
+// cmdUp starts the watcher as a detached background process.
 func cmdUp() error {
-	ensureSession()
-	if winExists("_watch") {
-		fmt.Println("watcher already running")
+	if err := initDirs(); err != nil {
+		return err
+	}
+	if pid := watcherPID(); pid != 0 {
+		fmt.Printf("watcher already running (pid %d)\n", pid)
 		return nil
 	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	cmd := fmt.Sprintf(`CLAUDEBAN_HOME=%s CLAUDEBAN_SESSION=%s %s watch; exec "${SHELL:-sh}"`,
-		shQuote(home), shQuote(tmuxSess), shQuote(exe))
-	if _, err := tmux("new-window", "-d", "-t", tmuxSess+":", "-n", "_watch", cmd); err != nil {
+	logPath := filepath.Join(home, "watch.log")
+	lf, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
 		return err
 	}
-	fmt.Printf("watcher started in tmux session '%s' (attach: tmux attach -t %s)\n", tmuxSess, tmuxSess)
+	defer lf.Close()
+	cmd := exec.Command(exe, "watch")
+	cmd.Env = append(os.Environ(), "CLAUDEBAN_HOME="+home, "CLAUDEBAN_SESSION="+tmuxSess)
+	cmd.Stdout, cmd.Stderr = lf, lf
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	pid := cmd.Process.Pid
+	cmd.Process.Release()
+	if err := os.WriteFile(pidFile(), []byte(strconv.Itoa(pid)+"\n"), 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("watcher started in background (pid %d, log %s)\n", pid, logPath)
+	return nil
+}
+
+// cmdDown stops the background watcher.
+func cmdDown() error {
+	pid := watcherPID()
+	if pid == 0 {
+		os.Remove(pidFile())
+		fmt.Println("watcher not running")
+		return nil
+	}
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+		return err
+	}
+	os.Remove(pidFile())
+	fmt.Printf("watcher stopped (pid %d)\n", pid)
 	return nil
 }

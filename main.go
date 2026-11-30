@@ -17,7 +17,8 @@ const usage = `usage: claudeban <command>
   status                        list all tasks per state
   watch                         watch todo/ and start Claude sessions (foreground)
   board                         interactive board (hjkl, H/L move task, enter jump to window, e edit, q quit)
-  up                            run the watcher in the tmux session "Claude"
+  up                            run the watcher in the background (log: ~/.claudeban/watch.log)
+  down                          stop the background watcher
 env: CLAUDEBAN_HOME (default ~/.claudeban), CLAUDEBAN_SESSION (default Claude)
 `
 
@@ -76,6 +77,8 @@ func main() {
 		check(cmdWatch())
 	case "up":
 		check(cmdUp())
+	case "down":
+		check(cmdDown())
 	case "board":
 		check(cmdBoard())
 	default:
