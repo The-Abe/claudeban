@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+<<<<<<< HEAD
 # Build the CLI, symlink it into ~/.local/bin and the skill into ~/.claude/skills.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
