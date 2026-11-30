@@ -24,7 +24,7 @@ Set `CLAUDEBAN_HOME` to use another location than `~/.claudeban`.
 - If the project is a git repo, the task gets its own worktree in `~/.claudeban/worktrees/<project>/<name>` on a new branch named after the task (the `workdir` field). Both panes run there. Create the task with `--no-worktree` (or set `worktree: false`) to work in the project directory itself. Worktrees are not removed automatically; use `git worktree remove` after merging.
 - The session logs to the task file and moves it to `waiting/` or `review/`. You move it to `done/`.
 - Move a task from `waiting/` back to `todo/` to resume: the existing window gets a nudge, or `claude --resume <session>` starts if the window is gone.
-- `claudeban status` prints everything; `claudeban board` opens an interactive bubbletea board (hjkl/arrows navigate, `H`/`L` move a task to the previous/next state, `enter` jumps to its tmux window, `e` edits the file, `q` quits). It refreshes every 2 seconds.
+- `claudeban status` prints everything; `claudeban board` opens an interactive bubbletea board (hjkl/arrows navigate, `H`/`L` move a task to the previous/next state, `enter` jumps to its tmux window, `e` edits the file, `q` quits). Tasks are grouped per project. A marker shows the state of the task's Claude window: `●` busy, `○` waiting for your next prompt, `?` waiting for an approval or answer, none when there is no window (guessed from the pane text). It refreshes every 2 seconds.
 
 Task format: frontmatter (`name`, `project`, `session`, `created`), a description and a timestamped worklog.
 

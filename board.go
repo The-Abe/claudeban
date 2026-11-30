@@ -4,7 +4,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -18,7 +20,14 @@ type boardModel struct {
 	col, row      int
 	width, height int
 	msg           string
+	wins          map[string]string
 }
+
+type winMsg map[string]string
+
+func pollWindows() tea.Msg { return winMsg(windowStates()) }
+
+func winKey(t task) string { return t.Project + ":" + t.Name }
 
 func tick() tea.Cmd {
 	return tea.Tick(2*time.Second, func(t time.Time) tea.Msg { return tickMsg(t) })
@@ -27,7 +36,14 @@ func tick() tea.Cmd {
 func (m *boardModel) load() {
 	m.cols = make([][]task, len(states))
 	for i, s := range states {
-		m.cols[i] = listTasks(s)
+		ts := listTasks(s)
+		sort.SliceStable(ts, func(a, b int) bool {
+			if ts[a].Project != ts[b].Project {
+				return ts[a].Project < ts[b].Project
+			}
+			return ts[a].Name < ts[b].Name
+		})
+		m.cols[i] = ts
 	}
 	if n := len(m.cols[m.col]); m.row >= n {
 		m.row = max(n-1, 0)
@@ -41,7 +57,7 @@ func (m boardModel) selected() (task, bool) {
 	return task{}, false
 }
 
-func (m boardModel) Init() tea.Cmd { return tick() }
+func (m boardModel) Init() tea.Cmd { return tea.Batch(tick(), pollWindows) }
 
 func (m boardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -49,7 +65,9 @@ func (m boardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 	case tickMsg:
 		m.load()
-		return m, tick()
+		return m, tea.Batch(tick(), pollWindows)
+	case winMsg:
+		m.wins = msg
 	case tea.KeyMsg:
 		m.msg = ""
 		sel, ok := m.selected()
@@ -110,10 +128,11 @@ func (m boardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 var (
-	headStyle = lipgloss.NewStyle().Bold(true)
-	headSel   = headStyle.Reverse(true)
-	rowSel    = lipgloss.NewStyle().Reverse(true)
-	barStyle  = lipgloss.NewStyle().Reverse(true)
+	headStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("8"))
+	headSel   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("15")).Background(lipgloss.Color("4"))
+	rowSel    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(lipgloss.Color("3"))
+	subStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
+	barStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("7")).Background(lipgloss.Color("8"))
 )
 
 func (m boardModel) View() string {
@@ -122,12 +141,10 @@ func (m boardModel) View() string {
 	}
 	n := len(states)
 	w := m.width / n
-	cell := func(s string) string {
-		return lipgloss.NewStyle().Width(w).MaxWidth(w).Render(s)
-	}
+	cell := func(s string) string { return fit(s, w) }
 	var heads []string
 	for i, s := range states {
-		h := cell(" " + s + " (" + itoa(len(m.cols[i])) + ")")
+		h := cell(" " + s + " " + itoa(len(m.cols[i])))
 		if i == m.col {
 			h = headSel.Render(h)
 		} else {
@@ -135,25 +152,58 @@ func (m boardModel) View() string {
 		}
 		heads = append(heads, h)
 	}
+	// Build display lines per column: a subheader per project, tasks below it.
+	type line struct {
+		text    string
+		sub     bool
+		task    task
+		taskRow int // index into the column's tasks, -1 for subheaders
+	}
+	lines := make([][]line, n)
+	selLine := 0
+	for c := range states {
+		prev := ""
+		for i, t := range m.cols[c] {
+			if i == 0 || t.Project != prev {
+				lines[c] = append(lines[c], line{text: " " + t.Project, sub: true, taskRow: -1})
+				prev = t.Project
+			}
+			if c == m.col && i == m.row {
+				selLine = len(lines[c])
+			}
+			lines[c] = append(lines[c], line{text: t.Name, task: t, taskRow: i})
+		}
+	}
+	avail := max(m.height-2, 1)
+	offset := 0
+	if selLine >= avail {
+		offset = selLine - avail + 1
+	}
 	out := lipgloss.JoinHorizontal(lipgloss.Top, heads...) + "\n"
-	for r := 0; r < m.height-3; r++ {
+	for r := 0; r < avail; r++ {
 		var cells []string
 		for c := range states {
-			text := ""
-			if r < len(m.cols[c]) {
-				t := m.cols[c][r]
-				text = " " + t.Name + " (" + t.Project + ")"
+			text, st := "", lipgloss.NewStyle()
+			if i := r + offset; i < len(lines[c]) {
+				l := lines[c][i]
+				text = l.text
+				switch {
+				case l.sub:
+					st = subStyle
+				case c == m.col && l.taskRow == m.row:
+					st = rowSel
+					text = "  " + m.icon(l.task) + " " + l.text
+				default:
+					cells = append(cells, "  "+m.iconStyled(l.task)+fit(" "+l.text, w-3))
+					continue
+				}
 			}
-			s := cell(text)
-			if c == m.col && r == m.row && text != "" {
-				s = rowSel.Render(s)
-			}
-			cells = append(cells, s)
+			cells = append(cells, st.Render(cell(text)))
 		}
 		out += lipgloss.JoinHorizontal(lipgloss.Top, cells...) + "\n"
 	}
 	bar := " ←↑↓→/hjkl move  H/L: task to prev/next state  enter: go to window  e: edit  q: quit  " + m.msg
-	return out + barStyle.Width(m.width).MaxWidth(m.width).Render(bar)
+	return out + barStyle.Render(fit(bar, m.width))
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
@@ -166,4 +216,38 @@ func cmdBoard() error {
 	m.load()
 	_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
 	return err
+}
+
+// fit truncates or pads s to exactly w columns (no wrapping).
+func fit(s string, w int) string {
+	w = max(w, 0)
+	r := []rune(s)
+	if len(r) > w {
+		r = r[:w]
+	}
+	return string(r) + strings.Repeat(" ", w-len(r))
+}
+
+var winIcons = map[string]string{winBusy: "●", winIdle: "○", winPrompt: "?"}
+
+var winStyles = map[string]lipgloss.Style{
+	winBusy:   lipgloss.NewStyle().Foreground(lipgloss.Color("2")),
+	winIdle:   lipgloss.NewStyle().Foreground(lipgloss.Color("6")),
+	winPrompt: lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("3")),
+}
+
+// icon is the plain window-state marker, a space when the task has no window.
+func (m boardModel) icon(t task) string {
+	if i, ok := winIcons[m.wins[winKey(t)]]; ok {
+		return i
+	}
+	return " "
+}
+
+func (m boardModel) iconStyled(t task) string {
+	st := m.wins[winKey(t)]
+	if i, ok := winIcons[st]; ok {
+		return winStyles[st].Render(i)
+	}
+	return " "
 }
