@@ -16,7 +16,7 @@ const usage = `usage: claudeban <command>
   move <task> <state>           move a task (drafts todo progress waiting review done)
   status                        list all tasks per state
   watch                         watch todo/ and start Claude sessions (foreground)
-  board                         interactive board (hjkl, H/L move task, enter jump to window, e edit, q quit)
+  board                         interactive board (hjkl, H/L move task, enter jump to window, e edit, n new draft, q quit)
   up                            run the watcher in the background (log: ~/.claudeban/watch.log)
   down                          stop the background watcher
 env: CLAUDEBAN_HOME (default ~/.claudeban), CLAUDEBAN_SESSION (default Claude)
@@ -136,11 +136,20 @@ func cmdNew(args []string) {
 		check(err)
 		desc = strings.TrimRight(string(b), "\n")
 	}
-	check(initDirs())
+	f, err := createTask(name, project, title, desc, state, worktree)
+	check(err)
+	fmt.Println(f)
+}
+
+// createTask writes a new task file in the given state and returns its path.
+func createTask(name, project, title, desc, state, worktree string) (string, error) {
+	if err := initDirs(); err != nil {
+		return "", err
+	}
 	sl := slug(name)
 	for _, s := range states {
 		if _, err := os.Stat(filepath.Join(tasksDir, s, sl+".md")); err == nil {
-			die("task already exists in %s", s)
+			return "", fmt.Errorf("task already exists in %s", s)
 		}
 	}
 	if title == "" {
@@ -167,6 +176,5 @@ created: %s
 - %s: created in %s
 `, name, project, worktree, ts, title, desc, ts, state)
 	f := filepath.Join(tasksDir, state, sl+".md")
-	check(os.WriteFile(f, []byte(body), 0o644))
-	fmt.Println(f)
+	return f, os.WriteFile(f, []byte(body), 0o644)
 }

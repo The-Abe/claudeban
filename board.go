@@ -202,8 +202,29 @@ func (m boardModel) View() string {
 		}
 		out += lipgloss.JoinHorizontal(lipgloss.Top, cells...) + "\n"
 	}
-	bar := " ←↑↓→/hjkl move  H/L: task to prev/next state  enter: go to window  e: edit  q: quit  " + m.msg
+	bar := " ←↑↓→/hjkl move  H/L: task to prev/next state  enter: go to window  n: new draft  e: edit  q: quit  " + m.msg
 	return out + barStyle.Render(fit(bar, m.width))
+}
+
+// finishNew cleans up after editing a fresh draft: it removes the file when
+// left untouched and renames it when the name in the frontmatter changed.
+func finishNew(f string, orig []byte) {
+	b, err := os.ReadFile(f)
+	if err != nil {
+		return
+	}
+	if string(b) == string(orig) {
+		os.Remove(f)
+		return
+	}
+	dest := filepath.Join(filepath.Dir(f), slug(fmGet(string(b), "name"))+".md")
+	if dest == f || slug(fmGet(string(b), "name")) == "" {
+		return
+	}
+	if _, err := os.Stat(dest); err == nil {
+		return
+	}
+	os.Rename(f, dest)
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
