@@ -107,8 +107,8 @@ func (m boardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if ok {
 				project = fm(sel.File, "project")
 			}
-			if project == "" {
-				project, _ = os.Getwd()
+			if isScratch(project) {
+				project = ""
 			}
 			name := "new-draft-" + itoa(int(time.Now().Unix()))
 			f, err := createTask(name, project, "", "", "drafts", "true")
@@ -129,7 +129,7 @@ func (m boardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "enter":
 			if ok {
-				win := filepath.Base(fm(sel.File, "project")) + ":" + fm(sel.File, "name")
+				win := winName(fm(sel.File, "project"), fm(sel.File, "name"))
 				if !winExists(win) {
 					m.msg = "no window for this task"
 				} else {

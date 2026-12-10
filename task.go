@@ -12,11 +12,12 @@ import (
 var states = []string{"drafts", "todo", "progress", "waiting", "review", "done"}
 
 var (
-	home      = envOr("CLAUDEBAN_HOME", filepath.Join(os.Getenv("HOME"), ".claudeban"))
-	tasksDir  = filepath.Join(home, "tasks")
-	tmuxSess  = envOr("CLAUDEBAN_SESSION", "Claude")
-	slugRe    = regexp.MustCompile(`[^A-Za-z0-9._-]`)
-	errNoTask = fmt.Errorf("task not found")
+	home       = envOr("CLAUDEBAN_HOME", filepath.Join(os.Getenv("HOME"), ".claudeban"))
+	tasksDir   = filepath.Join(home, "tasks")
+	scratchDir = filepath.Join(home, "scratch")
+	tmuxSess   = envOr("CLAUDEBAN_SESSION", "Claude")
+	slugRe     = regexp.MustCompile(`[^A-Za-z0-9._-]`)
+	errNoTask  = fmt.Errorf("task not found")
 )
 
 func envOr(k, def string) string {
@@ -168,7 +169,28 @@ func listTasks(state string) []task {
 			continue
 		}
 		c := string(b)
-		ts = append(ts, task{f, fmGet(c, "name"), filepath.Base(fmGet(c, "project"))})
+		ts = append(ts, task{f, fmGet(c, "name"), projectLabel(fmGet(c, "project"))})
 	}
 	return ts
+}
+
+// isScratch reports whether project is a per-task scratch directory.
+func isScratch(project string) bool {
+	return filepath.Dir(project) == scratchDir
+}
+
+// winName returns the tmux window name for a task; scratch tasks share one group.
+func winName(project, name string) string {
+	if isScratch(project) {
+		return "scratch:" + name
+	}
+	return filepath.Base(project) + ":" + name
+}
+
+// projectLabel is the board subheader for a task's project directory.
+func projectLabel(project string) string {
+	if isScratch(project) {
+		return "scratch"
+	}
+	return filepath.Base(project)
 }

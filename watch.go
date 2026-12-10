@@ -109,7 +109,7 @@ func startTask(f string) {
 		fmt.Fprintln(os.Stderr, err)
 		return
 	}
-	win := filepath.Base(project) + ":" + name
+	win := winName(project, name)
 	ensureSession()
 	workdir, err := ensureWorkdir(f, project)
 	if err != nil {

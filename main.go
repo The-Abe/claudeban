@@ -11,7 +11,7 @@ import (
 
 const usage = `usage: claudeban <command>
   init                          create the tasks directories
-  new -n NAME -p DIR [-s STATE] [-t TITLE] [-d DESC] [--no-worktree]   create a task (default state: drafts; description may come from stdin)
+  new -n NAME [-p DIR] [-s STATE] [-t TITLE] [-d DESC] [--no-worktree]   create a task (no -p: scratch dir; default state: drafts; description may come from stdin)
   log <task> <message>          append a timestamped worklog entry
   move <task> <state>           move a task (drafts todo progress waiting review done)
   status                        list all tasks per state
@@ -114,19 +114,22 @@ func cmdNew(args []string) {
 			die("unknown option: %s", args[i])
 		}
 	}
-	if name == "" || project == "" {
-		die("usage: claudeban new -n NAME -p PROJECT_DIR [-s STATE] [-t TITLE] [-d DESCRIPTION] [--no-worktree]")
+	if name == "" {
+		die("usage: claudeban new -n NAME [-p PROJECT_DIR] [-s STATE] [-t TITLE] [-d DESCRIPTION] [--no-worktree]")
 	}
 	if !validState(state) {
 		die("invalid state '%s'", state)
 	}
-	if strings.HasPrefix(project, "~") {
-		project = os.Getenv("HOME") + project[1:]
-	}
-	project, err := filepath.Abs(project)
-	check(err)
-	if st, err := os.Stat(project); err != nil || !st.IsDir() {
-		die("project directory does not exist: %s", project)
+	var err error
+	if project != "" {
+		if strings.HasPrefix(project, "~") {
+			project = os.Getenv("HOME") + project[1:]
+		}
+		project, err = filepath.Abs(project)
+		check(err)
+		if st, err := os.Stat(project); err != nil || !st.IsDir() {
+			die("project directory does not exist: %s", project)
+		}
 	}
 	if desc == "" {
 		if st, _ := os.Stdin.Stat(); st.Mode()&os.ModeCharDevice != 0 {
@@ -142,11 +145,19 @@ func cmdNew(args []string) {
 }
 
 // createTask writes a new task file in the given state and returns its path.
+// An empty project gives the task its own scratch directory (no git, no worktree).
 func createTask(name, project, title, desc, state, worktree string) (string, error) {
 	if err := initDirs(); err != nil {
 		return "", err
 	}
 	sl := slug(name)
+	if project == "" {
+		project = filepath.Join(scratchDir, sl)
+		if err := os.MkdirAll(project, 0o755); err != nil {
+			return "", err
+		}
+		worktree = "false"
+	}
 	for _, s := range states {
 		if _, err := os.Stat(filepath.Join(tasksDir, s, sl+".md")); err == nil {
 			return "", fmt.Errorf("task already exists in %s", s)
