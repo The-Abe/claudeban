@@ -6,17 +6,18 @@ description: Work on and manage claudeban tasks (markdown task files moved betwe
 # claudeban
 
 Tasks are markdown files in `~/.claudeban/tasks/<state>/` (or `$CLAUDEBAN_HOME`). The state is the directory:
-`drafts` (not ready), `todo` (ready; a watcher starts a session), `progress` (being worked on), `waiting` (blocked on user input or another task), `review` (done by you, user must confirm), `done` (archived).
+`drafts` (not ready), `todo` (ready; a watcher starts a session), `progress` (being worked on), `waiting` (blocked on user input or another task), `review` (you believe the work is complete and ready to commit/push; the user only has to check it), `done` (archived).
 
 ## When you work on a task
 
 1. Read the task file given in your prompt. The frontmatter has `name` and `project`; the description says what to do.
 2. Log meaningful steps with `claudeban log <name> "<what you did or decided>"` (timestamps are added for you). Never edit the frontmatter.
-3. If you need a user decision or depend on another task: log the question, then `claudeban move <name> waiting`, and ask the user in this session.
-4. When the work is finished: log a short summary (what changed, what to verify), then `claudeban move <name> review`. Only move a task to `done` through the closing flow below.
-5. Your working directory is the task's `workdir` (a git worktree on a branch named after the task, unless `worktree: false`). Stay in it; the project's main checkout belongs to the user.
+3. **Waiting:** whenever you stop and need something from the user before you can continue (a question, a decision, a choice between options, credentials, a manual step, test results) or depend on another task: log what you need, then `claudeban move <name> waiting`, and ask the user in this session. This applies to every stop that is not "the work is complete", also halfway through or after a partial result.
+4. **Review** means only: "I think this is finished; please check it so it can be committed and pushed." Move there only when all of the following are true: the definition of done is met, there are no open questions, and the relevant checks (build, tests, lint) were run. Log a short summary (what changed, how you verified it, what the user should check), then `claudeban move <name> review`. If you are unsure whether the work is complete, ask, and use `waiting` instead. Only move a task to `done` through the closing flow below.
+5. **Back to progress:** when the user answers in this session and you continue working (from `waiting`, or from `review` because they want changes), first run `claudeban move <name> progress`, then continue. Every time you stop again, choose `waiting` or `review` with the rules above; never leave a task in `progress` while you wait for the user.
+6. Your working directory is the task's `workdir` (a git worktree on a branch named after the task, unless `worktree: false`). Stay in it; the project's main checkout belongs to the user.
    A *scratch task* has no project: `project` is `<claudeban-home>/scratch/<name>/`, `worktree: false`, and there is no git repo or branch. Use that directory freely for notes and files, and skip commit/push/worktree steps unless the user asks for them (for example `git init` in it).
-6. Do not commit, push or open PRs unless the task says so.
+7. Do not commit, push or open PRs unless the task says so.
 
 ## Closing a task
 
