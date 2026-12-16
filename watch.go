@@ -52,10 +52,14 @@ func isGit(dir string) bool {
 	return exec.Command("git", "-C", dir, "rev-parse", "--git-dir").Run() == nil
 }
 
+// git runs git in dir; its output is returned in the error instead of being
+// printed, so it cannot garble the board.
 func git(dir string, args ...string) error {
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-	return cmd.Run()
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // ensureWorkdir returns the directory the session runs in. Git projects get
@@ -75,6 +79,7 @@ func ensureWorkdir(f, project string) (string, error) {
 		if err := os.MkdirAll(filepath.Dir(wt), 0o755); err != nil {
 			return "", err
 		}
+		git(project, "worktree", "prune") // drop registrations of deleted worktrees
 		var err error
 		if exec.Command("git", "-C", project, "show-ref", "--verify", "--quiet", "refs/heads/"+br).Run() == nil {
 			err = git(project, "worktree", "add", wt, br)
@@ -113,6 +118,7 @@ func startTask(f string) {
 	ensureSession()
 	workdir, err := ensureWorkdir(f, project)
 	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		fail(f, "could not create git worktree")
 		return
 	}
@@ -135,14 +141,50 @@ func startTask(f string) {
 		cmd = fmt.Sprintf("claude --session-id %s %s", session, shQuote(prompt))
 		logTo(f, fmt.Sprintf("started session %s in window %s", session, win))
 	}
+	if err := openWindow(win, workdir, cmd); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return
+	}
+	fmt.Println("started " + win)
+}
+
+// openWindow creates the task window: cmd in the top pane, a shell below.
+func openWindow(win, workdir, cmd string) error {
 	wid, err := tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-t", tmuxSess+":", "-n", win, "-c", workdir, cmd+`; exec "${SHELL:-sh}"`)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tmux new-window failed:", err)
-		return
+		return fmt.Errorf("tmux new-window failed: %v", err)
 	}
 	tmux("set-window-option", "-t", wid, "automatic-rename", "off")
 	tmux("split-window", "-d", "-v", "-l", "25%", "-t", wid, "-c", workdir)
-	fmt.Println("started " + win)
+	return nil
+}
+
+// restoreTask recreates a task's workdir and tmux window and resumes its
+// Claude session, without changing the task's state or prompting Claude.
+func restoreTask(f string) error {
+	name, project, session := fm(f, "name"), fm(f, "project"), fm(f, "session")
+	if session == "" {
+		return fmt.Errorf("no session yet; move the task to todo to start it")
+	}
+	if st, err := os.Stat(project); err != nil || !st.IsDir() {
+		if !isScratch(project) {
+			return fmt.Errorf("project directory missing: %s", project)
+		}
+		if err := os.MkdirAll(project, 0o755); err != nil {
+			return err
+		}
+	}
+	ensureSession()
+	workdir, err := ensureWorkdir(f, project)
+	if err != nil {
+		return err
+	}
+	win := winName(project, name)
+	if err := openWindow(win, workdir, "claude --resume "+shQuote(session)); err != nil {
+		return err
+	}
+	logTo(f, "restored window "+win+" and resumed session "+session)
+	return nil
 }
 
 func startIfPresent(f string) {

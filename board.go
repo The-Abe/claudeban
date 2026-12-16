@@ -21,6 +21,8 @@ type boardModel struct {
 	width, height int
 	msg           string
 	wins          map[string]string
+	offs          []int           // scroll offset per column, in display lines
+	collapsed     map[string]bool // "<state>/<project>" groups folded with tab
 }
 
 type winMsg map[string]string
@@ -36,22 +38,159 @@ func tick() tea.Cmd {
 func (m *boardModel) load() {
 	m.cols = make([][]task, len(states))
 	for i, s := range states {
-		ts := listTasks(s)
-		sort.SliceStable(ts, func(a, b int) bool {
-			if ts[a].Project != ts[b].Project {
-				return ts[a].Project < ts[b].Project
-			}
-			return ts[a].Name < ts[b].Name
-		})
-		m.cols[i] = ts
+		m.cols[i] = sortByDate(listTasks(s))
+	}
+	if len(m.offs) != len(states) {
+		m.offs = make([]int, len(states))
 	}
 	if n := len(m.cols[m.col]); m.row >= n {
 		m.row = max(n-1, 0)
 	}
+	m.snap()
+	m.scroll()
 }
 
+func (m boardModel) isCollapsed(c int, project string) bool {
+	return m.collapsed[states[c]+"/"+project]
+}
+
+// visible returns the selectable task indices of column c: every task of an
+// open group, and only the first task of a collapsed group (which stands for
+// the group's subheader).
+func (m boardModel) visible(c int) []int {
+	var v []int
+	for i, t := range m.cols[c] {
+		if !m.isCollapsed(c, t.Project) || i == 0 || m.cols[c][i-1].Project != t.Project {
+			v = append(v, i)
+		}
+	}
+	return v
+}
+
+// snap moves the selection onto the first task of its group when that group
+// is collapsed.
+func (m *boardModel) snap() {
+	ts := m.cols[m.col]
+	if m.row >= len(ts) || !m.isCollapsed(m.col, ts[m.row].Project) {
+		return
+	}
+	for m.row > 0 && ts[m.row-1].Project == ts[m.row].Project {
+		m.row--
+	}
+}
+
+// moveSel moves the selection d steps through the visible rows, clamped.
+func (m *boardModel) moveSel(d int) {
+	v := m.visible(m.col)
+	if len(v) == 0 {
+		return
+	}
+	pos := 0
+	for i, r := range v {
+		if r == m.row {
+			pos = i
+		}
+	}
+	m.row = v[max(min(pos+d, len(v)-1), 0)]
+}
+
+// sortByDate orders tasks newest first, keeping each project together; the
+// project with the most recent task comes first.
+func sortByDate(ts []task) []task {
+	newest := map[string]time.Time{}
+	for _, t := range ts {
+		if t.Mod.After(newest[t.Project]) {
+			newest[t.Project] = t.Mod
+		}
+	}
+	sort.SliceStable(ts, func(a, b int) bool {
+		pa, pb := ts[a].Project, ts[b].Project
+		if pa != pb {
+			if !newest[pa].Equal(newest[pb]) {
+				return newest[pa].After(newest[pb])
+			}
+			return pa < pb
+		}
+		if !ts[a].Mod.Equal(ts[b].Mod) {
+			return ts[a].Mod.After(ts[b].Mod)
+		}
+		return ts[a].Name < ts[b].Name
+	})
+	return ts
+}
+
+// line is one display row of a column: a project subheader or a task.
+type line struct {
+	text    string
+	sub     bool
+	task    task
+	taskRow int // index into the column's tasks, -1 for subheaders
+}
+
+// colLines builds the display rows of column c and returns the index of the
+// selected task's row (0 when c is not the selected column).
+func (m boardModel) colLines(c int) ([]line, int) {
+	var ls []line
+	sel, prev := 0, ""
+	for i, t := range m.cols[c] {
+		closed := m.isCollapsed(c, t.Project)
+		if i == 0 || t.Project != prev {
+			n := 0
+			for _, u := range m.cols[c][i:] {
+				if u.Project != t.Project {
+					break
+				}
+				n++
+			}
+			head := " ▾ " + t.Project
+			if closed {
+				head = " ▸ " + t.Project + " (" + itoa(n) + ")"
+			}
+			if c == m.col && i == m.row && closed {
+				sel = len(ls)
+			}
+			ls = append(ls, line{text: head, sub: true, taskRow: -1})
+			prev = t.Project
+		}
+		if closed {
+			continue
+		}
+		if c == m.col && i == m.row {
+			sel = len(ls)
+		}
+		ls = append(ls, line{text: t.Name, task: t, taskRow: i})
+	}
+	return ls, sel
+}
+
+func (m boardModel) avail() int { return max(m.height-2, 1) }
+
+// scroll keeps the selected row of the current column visible (with its
+// project subheader when possible) and clamps every column's offset.
+func (m *boardModel) scroll() {
+	for c := range states {
+		ls, sel := m.colLines(c)
+		o := m.offs[c]
+		if c == m.col {
+			top := sel
+			if sel > 0 && !ls[sel].sub {
+				top = sel - 1
+			}
+			if top < o {
+				o = max(top, 0)
+			}
+			if sel >= o+m.avail() {
+				o = sel - m.avail() + 1
+			}
+		}
+		m.offs[c] = max(min(o, len(ls)-m.avail()), 0)
+	}
+}
+
+// selected returns the selected task; false when there is none or when the
+// selection is a collapsed group.
 func (m boardModel) selected() (task, bool) {
-	if m.row < len(m.cols[m.col]) {
+	if m.row < len(m.cols[m.col]) && !m.isCollapsed(m.col, m.cols[m.col][m.row].Project) {
 		return m.cols[m.col][m.row], true
 	}
 	return task{}, false
@@ -63,6 +202,7 @@ func (m boardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		m.scroll()
 	case tickMsg:
 		m.load()
 		return m, tea.Batch(tick(), pollWindows)
@@ -83,12 +223,24 @@ func (m boardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.col++
 			}
 		case "j", "down":
-			if m.row < len(m.cols[m.col])-1 {
-				m.row++
-			}
+			m.moveSel(1)
 		case "k", "up":
-			if m.row > 0 {
-				m.row--
+			m.moveSel(-1)
+		case "ctrl+d", "pgdown":
+			m.moveSel(m.avail() / 2)
+		case "ctrl+u", "pgup":
+			m.moveSel(-m.avail() / 2)
+		case "g", "home":
+			m.moveSel(-len(m.cols[m.col]))
+		case "G", "end":
+			m.moveSel(len(m.cols[m.col]))
+		case "tab":
+			if m.row < len(m.cols[m.col]) {
+				k := states[m.col] + "/" + m.cols[m.col][m.row].Project
+				if m.collapsed == nil {
+					m.collapsed = map[string]bool{}
+				}
+				m.collapsed[k] = !m.collapsed[k]
 			}
 		case "H", "L":
 			nc := m.col - 1
@@ -131,14 +283,16 @@ func (m boardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if ok {
 				win := winName(fm(sel.File, "project"), fm(sel.File, "name"))
 				if !winExists(win) {
-					m.msg = "no window for this task"
-				} else {
-					tmux("select-window", "-t", tmuxSess+":="+win)
-					if os.Getenv("TMUX") != "" {
-						tmux("switch-client", "-t", tmuxSess)
-					} else {
-						m.msg = "window selected; attach: tmux attach -t " + tmuxSess
+					if err := restoreTask(sel.File); err != nil {
+						m.msg = err.Error()
+						break
 					}
+				}
+				tmux("select-window", "-t", tmuxSess+":="+win)
+				if os.Getenv("TMUX") != "" {
+					tmux("switch-client", "-t", tmuxSess)
+				} else {
+					m.msg = "window selected; attach: tmux attach -t " + tmuxSess
 				}
 			}
 		}
@@ -163,8 +317,25 @@ func (m boardModel) View() string {
 	w := m.width / n
 	cell := func(s string) string { return fit(s, w) }
 	var heads []string
+	avail := m.avail()
+	lines := make([][]line, n)
+	sel := 0
+	for c := range states {
+		ls, s := m.colLines(c)
+		lines[c] = ls
+		if c == m.col {
+			sel = s
+		}
+	}
 	for i, s := range states {
-		h := cell(" " + s + " " + itoa(len(m.cols[i])))
+		mark := ""
+		if m.offs[i] > 0 {
+			mark += " ↑"
+		}
+		if m.offs[i]+avail < len(lines[i]) {
+			mark += " ↓"
+		}
+		h := cell(" " + s + " " + itoa(len(m.cols[i])) + mark)
 		if i == m.col {
 			h = headSel.Render(h)
 		} else {
@@ -172,49 +343,28 @@ func (m boardModel) View() string {
 		}
 		heads = append(heads, h)
 	}
-	// Build display lines per column: a subheader per project, tasks below it.
-	type line struct {
-		text    string
-		sub     bool
-		task    task
-		taskRow int // index into the column's tasks, -1 for subheaders
-	}
-	lines := make([][]line, n)
-	selLine := 0
-	for c := range states {
-		prev := ""
-		for i, t := range m.cols[c] {
-			if i == 0 || t.Project != prev {
-				lines[c] = append(lines[c], line{text: " " + t.Project, sub: true, taskRow: -1})
-				prev = t.Project
-			}
-			if c == m.col && i == m.row {
-				selLine = len(lines[c])
-			}
-			lines[c] = append(lines[c], line{text: t.Name, task: t, taskRow: i})
-		}
-	}
-	avail := max(m.height-2, 1)
-	offset := 0
-	if selLine >= avail {
-		offset = selLine - avail + 1
-	}
 	out := lipgloss.JoinHorizontal(lipgloss.Top, heads...) + "\n"
 	for r := 0; r < avail; r++ {
 		var cells []string
 		for c := range states {
 			text, st := "", lipgloss.NewStyle()
-			if i := r + offset; i < len(lines[c]) {
+			if i := r + m.offs[c]; i < len(lines[c]) {
 				l := lines[c][i]
 				text = l.text
+				if !l.sub && states[c] == "done" {
+					text = dated(l.text, l.task.Mod, w-4)
+				}
+				isSel := c == m.col && i == sel && len(m.cols[c]) > 0
 				switch {
+				case l.sub && isSel:
+					st = rowSel
 				case l.sub:
 					st = subStyle
-				case c == m.col && l.taskRow == m.row:
+				case isSel:
 					st = rowSel
-					text = "  " + m.icon(l.task) + " " + l.text
+					text = "  " + m.icon(l.task) + " " + text
 				default:
-					cells = append(cells, "  "+m.iconStyled(l.task)+fit(" "+l.text, w-3))
+					cells = append(cells, "  "+m.iconStyled(l.task)+fit(" "+text, w-3))
 					continue
 				}
 			}
@@ -222,7 +372,7 @@ func (m boardModel) View() string {
 		}
 		out += lipgloss.JoinHorizontal(lipgloss.Top, cells...) + "\n"
 	}
-	bar := " ←↑↓→/hjkl move  H/L: task to prev/next state  enter: go to window  n: new draft  e: edit  q: quit  " + m.msg
+	bar := " ←↑↓→/hjkl move  ^u/^d g/G scroll  tab: fold project  H/L: task to prev/next state  enter: go to window (restores it)  n: new draft  e: edit  q: quit  " + m.msg
 	return out + barStyle.Render(fit(bar, m.width))
 }
 
@@ -245,6 +395,15 @@ func finishNew(f string, orig []byte) {
 		return
 	}
 	os.Rename(f, dest)
+}
+
+// dated right-aligns a short date after name within w columns.
+func dated(name string, t time.Time, w int) string {
+	d := t.Format("01-02")
+	if t.Year() != time.Now().Year() {
+		d = t.Format("2006-01-02")
+	}
+	return fit(name, max(w-len(d)-1, 0)) + " " + d
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

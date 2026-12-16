@@ -158,6 +158,7 @@ func moveTask(file, state string) (string, error) {
 
 type task struct {
 	File, Name, Project string
+	Mod                 time.Time // last change of the task file (log, move, edit)
 }
 
 func listTasks(state string) []task {
@@ -169,7 +170,11 @@ func listTasks(state string) []task {
 			continue
 		}
 		c := string(b)
-		ts = append(ts, task{f, fmGet(c, "name"), projectLabel(fmGet(c, "project"))})
+		var mod time.Time
+		if st, err := os.Stat(f); err == nil {
+			mod = st.ModTime()
+		}
+		ts = append(ts, task{f, fmGet(c, "name"), projectLabel(fmGet(c, "project")), mod})
 	}
 	return ts
 }
