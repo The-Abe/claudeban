@@ -15,6 +15,24 @@ import (
 
 type tickMsg time.Time
 
+// columns are the board columns. todo, progress and waiting all live in
+// active/; the column follows the task's Claude session.
+var columns = []string{"drafts", "todo", "progress", "waiting", "review", "done"}
+
+// colDir is the task directory behind board column c.
+func colDir(c int) string { return normState(columns[c]) }
+
+// sessionColumn places an active task by the state of its Claude session.
+func (m boardModel) sessionColumn(t task) string {
+	switch {
+	case t.Session == "":
+		return "todo"
+	case m.wins[winKey(t)] == winBusy:
+		return "progress"
+	}
+	return "waiting"
+}
+
 type boardModel struct {
 	cols          [][]task
 	col, row      int
@@ -22,27 +40,57 @@ type boardModel struct {
 	msg           string
 	wins          map[string]string
 	offs          []int           // scroll offset per column, in display lines
-	collapsed     map[string]bool // "<state>/<project>" groups folded with tab
+	collapsed     map[string]bool // "<column>/<project>" groups folded with tab
+	follow        string          // task file to select after the next load
 }
 
 type winMsg map[string]string
 
 func pollWindows() tea.Msg { return winMsg(windowStates()) }
 
-func winKey(t task) string { return t.Project + ":" + t.Name }
+func winKey(t task) string { return tmuxWin{sessName(t.Project), "Claude: " + t.Name}.key() }
 
 func tick() tea.Cmd {
 	return tea.Tick(2*time.Second, func(t time.Time) tea.Msg { return tickMsg(t) })
 }
 
 func (m *boardModel) load() {
-	m.cols = make([][]task, len(states))
-	for i, s := range states {
-		m.cols[i] = sortByDate(listTasks(s))
+	prev := m.follow
+	if prev == "" && m.cols != nil && m.row < len(m.cols[m.col]) {
+		prev = m.cols[m.col][m.row].File
 	}
-	if len(m.offs) != len(states) {
-		m.offs = make([]int, len(states))
+	m.cols = make([][]task, len(columns))
+	for c, name := range columns {
+		if colDir(c) != "active" {
+			m.cols[c] = listTasks(name)
+		}
 	}
+	for _, t := range listTasks("active") {
+		for c, name := range columns {
+			if name == m.sessionColumn(t) {
+				m.cols[c] = append(m.cols[c], t)
+			}
+		}
+	}
+	for c := range columns {
+		m.cols[c] = sortByDate(m.cols[c])
+	}
+	if len(m.offs) != len(columns) {
+		m.offs = make([]int, len(columns))
+	}
+	// Keep the selected task selected while it moves; after H/L follow it
+	// to its new column.
+	for c := range columns {
+		if m.follow == "" && c != m.col {
+			continue
+		}
+		for i, t := range m.cols[c] {
+			if t.File == prev {
+				m.col, m.row = c, i
+			}
+		}
+	}
+	m.follow = ""
 	if n := len(m.cols[m.col]); m.row >= n {
 		m.row = max(n-1, 0)
 	}
@@ -51,7 +99,7 @@ func (m *boardModel) load() {
 }
 
 func (m boardModel) isCollapsed(c int, project string) bool {
-	return m.collapsed[states[c]+"/"+project]
+	return m.collapsed[columns[c]+"/"+project]
 }
 
 // visible returns the selectable task indices of column c: every task of an
@@ -168,7 +216,7 @@ func (m boardModel) avail() int { return max(m.height-2, 1) }
 // scroll keeps the selected row of the current column visible (with its
 // project subheader when possible) and clamps every column's offset.
 func (m *boardModel) scroll() {
-	for c := range states {
+	for c := range columns {
 		ls, sel := m.colLines(c)
 		o := m.offs[c]
 		if c == m.col {
@@ -208,6 +256,7 @@ func (m boardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(tick(), pollWindows)
 	case winMsg:
 		m.wins = msg
+		m.load()
 	case tea.KeyMsg:
 		m.msg = ""
 		sel, ok := m.selected()
@@ -219,7 +268,7 @@ func (m boardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.col--
 			}
 		case "l", "right":
-			if m.col < len(states)-1 {
+			if m.col < len(columns)-1 {
 				m.col++
 			}
 		case "j", "down":
@@ -236,7 +285,7 @@ func (m boardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.moveSel(len(m.cols[m.col]))
 		case "tab":
 			if m.row < len(m.cols[m.col]) {
-				k := states[m.col] + "/" + m.cols[m.col][m.row].Project
+				k := columns[m.col] + "/" + m.cols[m.col][m.row].Project
 				if m.collapsed == nil {
 					m.collapsed = map[string]bool{}
 				}
@@ -247,11 +296,13 @@ func (m boardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.String() == "L" {
 				nc = m.col + 1
 			}
-			if ok && nc >= 0 && nc < len(states) {
-				if _, err := moveTask(sel.File, states[nc]); err != nil {
+			if ok && nc >= 0 && nc < len(columns) {
+				if colDir(nc) == colDir(m.col) {
+					m.msg = "todo/progress/waiting follow the Claude session"
+				} else if dest, err := moveTo(sel.File, colDir(nc)); err != nil {
 					m.msg = err.Error()
 				} else {
-					m.col, m.row = nc, 0
+					m.follow = dest
 				}
 			}
 		case "n":
@@ -281,18 +332,18 @@ func (m boardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "enter":
 			if ok {
-				win := winName(fm(sel.File, "project"), fm(sel.File, "name"))
+				win := taskWin(fm(sel.File, "project"), fm(sel.File, "name"))
 				if !winExists(win) {
-					if err := restoreTask(sel.File); err != nil {
+					if err := restoreTask(sel.File, ""); err != nil {
 						m.msg = err.Error()
 						break
 					}
 				}
-				tmux("select-window", "-t", tmuxSess+":="+win)
+				tmux("select-window", "-t", findWindow(win))
 				if os.Getenv("TMUX") != "" {
-					tmux("switch-client", "-t", tmuxSess)
+					tmux("switch-client", "-t", "="+win.Sess)
 				} else {
-					m.msg = "window selected; attach: tmux attach -t " + tmuxSess
+					m.msg = "window selected; attach: tmux attach -t " + win.Sess
 				}
 			}
 		}
@@ -313,21 +364,21 @@ func (m boardModel) View() string {
 	if m.width == 0 {
 		return ""
 	}
-	n := len(states)
+	n := len(columns)
 	w := m.width / n
 	cell := func(s string) string { return fit(s, w) }
 	var heads []string
 	avail := m.avail()
 	lines := make([][]line, n)
 	sel := 0
-	for c := range states {
+	for c := range columns {
 		ls, s := m.colLines(c)
 		lines[c] = ls
 		if c == m.col {
 			sel = s
 		}
 	}
-	for i, s := range states {
+	for i, s := range columns {
 		mark := ""
 		if m.offs[i] > 0 {
 			mark += " ↑"
@@ -346,12 +397,12 @@ func (m boardModel) View() string {
 	out := lipgloss.JoinHorizontal(lipgloss.Top, heads...) + "\n"
 	for r := 0; r < avail; r++ {
 		var cells []string
-		for c := range states {
+		for c := range columns {
 			text, st := "", lipgloss.NewStyle()
 			if i := r + m.offs[c]; i < len(lines[c]) {
 				l := lines[c][i]
 				text = l.text
-				if !l.sub && states[c] == "done" {
+				if !l.sub && columns[c] == "done" {
 					text = dated(l.text, l.task.Mod, w-4)
 				}
 				isSel := c == m.col && i == sel && len(m.cols[c]) > 0
@@ -412,6 +463,7 @@ func cmdBoard() error {
 	if err := initDirs(); err != nil {
 		return err
 	}
+	migrateLegacyWindows()
 	m := boardModel{}
 	m.load()
 	_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()

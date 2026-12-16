@@ -9,13 +9,18 @@ import (
 	"time"
 )
 
-var states = []string{"drafts", "todo", "progress", "waiting", "review", "done"}
+// states are the task directories. Within "active" the board derives
+// todo/progress/waiting from the Claude session.
+var states = []string{"drafts", "active", "review", "done"}
+
+// legacyStates are former directories, now merged into "active".
+var legacyStates = []string{"todo", "progress", "waiting"}
 
 var (
 	home       = envOr("CLAUDEBAN_HOME", filepath.Join(os.Getenv("HOME"), ".claudeban"))
 	tasksDir   = filepath.Join(home, "tasks")
 	scratchDir = filepath.Join(home, "scratch")
-	tmuxSess   = envOr("CLAUDEBAN_SESSION", "Claude")
+	legacySess = envOr("CLAUDEBAN_SESSION", "Claude") // former shared tmux session
 	slugRe     = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 	errNoTask  = fmt.Errorf("task not found")
 )
@@ -33,6 +38,16 @@ func slug(s string) string {
 	return strings.Trim(slugRe.ReplaceAllString(s, "-"), "-")
 }
 
+// normState maps legacy state names onto their current directory.
+func normState(s string) string {
+	for _, x := range legacyStates {
+		if x == s {
+			return "active"
+		}
+	}
+	return s
+}
+
 func validState(s string) bool {
 	for _, x := range states {
 		if x == s {
@@ -47,6 +62,21 @@ func initDirs() error {
 		if err := os.MkdirAll(filepath.Join(tasksDir, s), 0o755); err != nil {
 			return err
 		}
+	}
+	// Migrate tasks from the legacy directories into active/.
+	for _, s := range legacyStates {
+		dir := filepath.Join(tasksDir, s)
+		files, _ := filepath.Glob(filepath.Join(dir, "*.md"))
+		for _, f := range files {
+			dest := filepath.Join(tasksDir, "active", filepath.Base(f))
+			if _, err := os.Stat(dest); err == nil {
+				continue
+			}
+			if err := os.Rename(f, dest); err != nil {
+				return err
+			}
+		}
+		os.Remove(dir) // only succeeds when empty
 	}
 	return nil
 }
@@ -157,8 +187,8 @@ func moveTask(file, state string) (string, error) {
 }
 
 type task struct {
-	File, Name, Project string
-	Mod                 time.Time // last change of the task file (log, move, edit)
+	File, Name, Project, Session string
+	Mod                          time.Time // last change of the task file (log, move, edit)
 }
 
 func listTasks(state string) []task {
@@ -174,7 +204,7 @@ func listTasks(state string) []task {
 		if st, err := os.Stat(f); err == nil {
 			mod = st.ModTime()
 		}
-		ts = append(ts, task{f, fmGet(c, "name"), projectLabel(fmGet(c, "project")), mod})
+		ts = append(ts, task{f, fmGet(c, "name"), projectLabel(fmGet(c, "project")), fmGet(c, "session"), mod})
 	}
 	return ts
 }
@@ -184,8 +214,22 @@ func isScratch(project string) bool {
 	return filepath.Dir(project) == scratchDir
 }
 
-// winName returns the tmux window name for a task; scratch tasks share one group.
-func winName(project, name string) string {
+// tmuxWin identifies a task window: one tmux session per project (scratch
+// tasks share "scratch"), one window "Claude: <name>" per task.
+type tmuxWin struct{ Sess, Name string }
+
+func (w tmuxWin) key() string    { return w.Sess + "\t" + w.Name }
+func (w tmuxWin) String() string { return w.Sess + ": " + w.Name }
+
+// sessName turns a project label into a valid tmux session name.
+func sessName(label string) string { return strings.NewReplacer(".", "_", ":", "_").Replace(label) }
+
+func taskWin(project, name string) tmuxWin {
+	return tmuxWin{sessName(projectLabel(project)), "Claude: " + name}
+}
+
+// legacyWinName is the window name used in the former shared session.
+func legacyWinName(project, name string) string {
 	if isScratch(project) {
 		return "scratch:" + name
 	}

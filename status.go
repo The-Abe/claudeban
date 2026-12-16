@@ -15,23 +15,23 @@ const (
 	winPrompt = "ask"  // Claude waits for an approval or answer
 )
 
-// windowStates returns the state of the Claude pane per tmux window name.
+// windowStates returns the state of the Claude pane per task window key.
 func windowStates() map[string]string {
 	res := map[string]string{}
-	out, err := tmux("list-panes", "-s", "-t", tmuxSess, "-F", "#{window_name}\t#{pane_id}\t#{pane_start_command}")
+	out, err := tmux("list-panes", "-a", "-F", "#{session_name}\t#{window_name}\t#{pane_id}\t#{pane_start_command}")
 	if err != nil {
 		return res
 	}
 	for _, l := range strings.Split(out, "\n") {
-		p := strings.SplitN(l, "\t", 3)
-		if len(p) != 3 || !claudeCmd.MatchString(p[2]) {
+		p := strings.SplitN(l, "\t", 4)
+		if len(p) != 4 || !strings.HasPrefix(p[1], "Claude: ") || !claudeCmd.MatchString(p[3]) {
 			continue
 		}
-		screen, err := tmux("capture-pane", "-p", "-t", p[1])
+		screen, err := tmux("capture-pane", "-p", "-t", p[2])
 		if err != nil {
 			continue
 		}
-		res[p[0]] = classify(screen)
+		res[tmuxWin{p[0], p[1]}.key()] = classify(screen)
 	}
 	return res
 }

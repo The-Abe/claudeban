@@ -13,13 +13,14 @@ const usage = `usage: claudeban <command>
   init                          create the tasks directories
   new -n NAME [-p DIR] [-s STATE] [-t TITLE] [-d DESC] [--no-worktree]   create a task (no -p: scratch dir; default state: drafts; description may come from stdin)
   log <task> <message>          append a timestamped worklog entry
-  move <task> <state>           move a task (drafts todo progress waiting review done)
+  move <task> <state>           move a task (drafts active review done)
   status                        list all tasks per state
-  watch                         watch todo/ and start Claude sessions (foreground)
+  watch                         watch active/ and start Claude sessions for new tasks (foreground)
   board                         interactive board (hjkl, H/L move task, enter jump to window, e edit, n new draft, q quit)
   up                            run the watcher in the background (log: ~/.claudeban/watch.log)
   down                          stop the background watcher
-env: CLAUDEBAN_HOME (default ~/.claudeban), CLAUDEBAN_SESSION (default Claude)
+tmux: one session per project (scratch tasks: "scratch"), one window "Claude: <task>" per task
+env: CLAUDEBAN_HOME (default ~/.claudeban), CLAUDEBAN_SESSION (former shared session to migrate windows from; default Claude)
 `
 
 func die(format string, a ...any) {
@@ -57,12 +58,13 @@ func main() {
 		if len(rest) != 2 {
 			die("usage: claudeban move <task> <state>")
 		}
-		if !validState(rest[1]) {
+		state := normState(rest[1])
+		if !validState(state) {
 			die("invalid state '%s' (one of: %s)", rest[1], strings.Join(states, " "))
 		}
 		f, err := findTask(rest[0])
 		check(err)
-		dest, err := moveTask(f, rest[1])
+		dest, err := moveTo(f, state)
 		check(err)
 		fmt.Println(dest)
 	case "status":
@@ -103,7 +105,7 @@ func cmdNew(args []string) {
 		case "-p", "--project":
 			project = next()
 		case "-s", "--state":
-			state = next()
+			state = normState(next())
 		case "-t", "--title":
 			title = next()
 		case "-d", "--description":

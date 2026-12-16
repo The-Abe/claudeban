@@ -19,24 +19,24 @@ func tmux(args ...string) (string, error) {
 	return strings.TrimRight(string(out), "\n"), err
 }
 
-func winExists(name string) bool {
-	out, err := tmux("list-windows", "-t", tmuxSess, "-F", "#{window_name}")
+// findWindow returns the tmux window id of w, or "". Windows are matched by
+// listing them, because names like "Claude: a.b" do not work as targets.
+func findWindow(w tmuxWin) string {
+	out, err := tmux("list-windows", "-a", "-F", "#{session_name}\t#{window_name}\t#{window_id}")
 	if err != nil {
-		return false
+		return ""
 	}
 	for _, l := range strings.Split(out, "\n") {
-		if l == name {
-			return true
+		if p := strings.SplitN(l, "\t", 3); len(p) == 3 && (tmuxWin{p[0], p[1]}).key() == w.key() {
+			return p[2]
 		}
 	}
-	return false
+	return ""
 }
 
-func ensureSession() {
-	if exec.Command("tmux", "has-session", "-t", tmuxSess).Run() != nil {
-		tmux("new-session", "-d", "-s", tmuxSess, "-n", "_claudeban")
-	}
-}
+func winExists(w tmuxWin) bool { return findWindow(w) != "" }
+
+func hasSession(s string) bool { return exec.Command("tmux", "has-session", "-t", "="+s).Run() == nil }
 
 func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
@@ -98,73 +98,111 @@ func ensureWorkdir(f, project string) (string, error) {
 }
 
 func fail(f, msg string) {
-	logTo(f, "ERROR: "+msg+"; not started")
-	moveTask(f, "waiting")
+	logTo(f, "ERROR: "+msg+"; not started, moved back to drafts")
+	moveTask(f, "drafts")
 	fmt.Fprintf(os.Stderr, "%s: %s\n", msg, f)
 }
 
+// startTask starts a Claude session for a new task in active/. Tasks that
+// already have a session are left alone; returning tasks go through activate.
 func startTask(f string) {
 	name, project, session := fm(f, "name"), fm(f, "project"), fm(f, "session")
+	if session != "" {
+		return
+	}
 	if st, err := os.Stat(project); name == "" || err != nil || !st.IsDir() {
 		fail(f, fmt.Sprintf("invalid frontmatter (name='%s', project='%s')", name, project))
 		return
 	}
-	f, err := moveTask(f, "progress")
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return
-	}
-	win := winName(project, name)
-	ensureSession()
+	win := taskWin(project, name)
 	workdir, err := ensureWorkdir(f, project)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		fail(f, "could not create git worktree")
 		return
 	}
-	target := tmuxSess + ":=" + win
 	if winExists(win) {
-		logTo(f, "resumed in existing tmux window")
-		tmux("send-keys", "-t", target, "-l", fmt.Sprintf("This task was moved back to todo/ and then to progress/. Re-read %s (check the worklog for new user input) and continue.", f))
-		tmux("send-keys", "-t", target, "Enter")
+		// no logTo here: writing the file would trigger the watcher again
+		fmt.Fprintf(os.Stderr, "window %s already exists; not started: %s\n", win, f)
 		return
 	}
-	var cmd string
-	if session != "" {
-		cmd = fmt.Sprintf("claude --resume %s %s", shQuote(session),
-			shQuote(fmt.Sprintf("Task moved back to progress/. Re-read %s (check the worklog for new user input) and continue.", f)))
-		logTo(f, "resumed session "+session)
-	} else {
-		session = uuid()
-		setFM(f, "session", session)
-		prompt := fmt.Sprintf("You are working on a claudeban task. Use the claudeban skill. Your task file is %s . Your working directory is %s (a dedicated git worktree when it differs from the project). Read the task file and do the work.", f, workdir)
-		cmd = fmt.Sprintf("claude --session-id %s %s", session, shQuote(prompt))
-		logTo(f, fmt.Sprintf("started session %s in window %s", session, win))
-	}
+	session = uuid()
+	setFM(f, "session", session)
+	prompt := fmt.Sprintf("You are working on a claudeban task. Use the claudeban skill. Your task file is %s . Your working directory is %s (a dedicated git worktree when it differs from the project). Read the task file and do the work.", f, workdir)
+	cmd := fmt.Sprintf("claude --session-id %s %s", session, shQuote(prompt))
+	logTo(f, fmt.Sprintf("started session %s in window %s", session, win))
 	if err := openWindow(win, workdir, cmd); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return
 	}
-	fmt.Println("started " + win)
+	fmt.Println("started", win)
 }
 
-// openWindow creates the task window: cmd in the top pane, a shell below.
-func openWindow(win, workdir, cmd string) error {
-	wid, err := tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-t", tmuxSess+":", "-n", win, "-c", workdir, cmd+`; exec "${SHELL:-sh}"`)
+// openWindow creates the task window in its project session (created when
+// missing): cmd in the top pane, a shell below.
+func openWindow(w tmuxWin, workdir, cmd string) error {
+	full := cmd + `; exec "${SHELL:-sh}"`
+	var wid string
+	var err error
+	if hasSession(w.Sess) {
+		wid, err = tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-t", "="+w.Sess+":", "-n", w.Name, "-c", workdir, full)
+	} else {
+		wid, err = tmux("new-session", "-d", "-P", "-F", "#{window_id}", "-s", w.Sess, "-n", w.Name, "-c", workdir, full)
+	}
 	if err != nil {
-		return fmt.Errorf("tmux new-window failed: %v", err)
+		return fmt.Errorf("tmux: could not create window %s: %v", w, err)
 	}
 	tmux("set-window-option", "-t", wid, "automatic-rename", "off")
 	tmux("split-window", "-d", "-v", "-l", "25%", "-t", wid, "-c", workdir)
 	return nil
 }
 
+// moveTo moves a task to a state and, when it returns to active from another
+// state, hands it back to its Claude session.
+func moveTo(f, state string) (string, error) {
+	from := filepath.Base(filepath.Dir(f))
+	dest, err := moveTask(f, state)
+	if err != nil || state != "active" || from == "active" {
+		return dest, err
+	}
+	return dest, activate(dest, from)
+}
+
+// activate prompts the task's session to continue after the task came back
+// to active. Tasks without a session are started by the watcher; a session
+// that moves its own task is not prompted.
+func activate(f, from string) error {
+	session := fm(f, "session")
+	win := taskWin(fm(f, "project"), fm(f, "name"))
+	if session == "" || inWindow(win) {
+		return nil
+	}
+	prompt := fmt.Sprintf("This task was moved back to active from %s. Re-read %s (check the worklog for new user input) and continue.", from, f)
+	if id := findWindow(win); id != "" {
+		tmux("send-keys", "-t", id, "-l", prompt)
+		tmux("send-keys", "-t", id, "Enter")
+		return logTo(f, "prompted session to continue")
+	}
+	return restoreTask(f, prompt)
+}
+
+// inWindow reports whether this process runs inside the given task window.
+func inWindow(win tmuxWin) bool {
+	pane := os.Getenv("TMUX_PANE")
+	if pane == "" {
+		return false
+	}
+	out, err := tmux("display-message", "-p", "-t", pane, "#{session_name}\t#{window_name}")
+	return err == nil && out == win.key()
+}
+
 // restoreTask recreates a task's workdir and tmux window and resumes its
-// Claude session, without changing the task's state or prompting Claude.
-func restoreTask(f string) error {
+// Claude session without changing the task's state. A non-empty prompt is
+// passed to the resumed session.
+func restoreTask(f, prompt string) error {
 	name, project, session := fm(f, "name"), fm(f, "project"), fm(f, "session")
 	if session == "" {
-		return fmt.Errorf("no session yet; move the task to todo to start it")
+		return fmt.Errorf("no session yet; move it to active to start it")
 	}
 	if st, err := os.Stat(project); err != nil || !st.IsDir() {
 		if !isScratch(project) {
@@ -174,17 +212,67 @@ func restoreTask(f string) error {
 			return err
 		}
 	}
-	ensureSession()
 	workdir, err := ensureWorkdir(f, project)
 	if err != nil {
 		return err
 	}
-	win := winName(project, name)
-	if err := openWindow(win, workdir, "claude --resume "+shQuote(session)); err != nil {
+	win := taskWin(project, name)
+	cmd := "claude --resume " + shQuote(session)
+	if prompt != "" {
+		cmd += " " + shQuote(prompt)
+	}
+	if err := openWindow(win, workdir, cmd); err != nil {
 		return err
 	}
-	logTo(f, "restored window "+win+" and resumed session "+session)
+	logTo(f, fmt.Sprintf("restored window %s and resumed session %s", win, session))
 	return nil
+}
+
+// migrateLegacyWindows moves task windows from the former shared session
+// (named "<project>:<task>") into their project session as "Claude: <task>".
+func migrateLegacyWindows() {
+	if !hasSession(legacySess) {
+		return
+	}
+	out, err := tmux("list-windows", "-t", "="+legacySess, "-F", "#{window_name}\t#{window_id}")
+	if err != nil {
+		return
+	}
+	ids := map[string]string{}
+	for _, l := range strings.Split(out, "\n") {
+		if p := strings.SplitN(l, "\t", 2); len(p) == 2 {
+			ids[p[0]] = p[1]
+		}
+	}
+	for _, s := range states {
+		files, _ := filepath.Glob(filepath.Join(tasksDir, s, "*.md"))
+		for _, f := range files {
+			project, name := fm(f, "project"), fm(f, "name")
+			id, ok := ids[legacyWinName(project, name)]
+			if !ok {
+				continue
+			}
+			w := taskWin(project, name)
+			if winExists(w) {
+				continue
+			}
+			placeholder := ""
+			if !hasSession(w.Sess) {
+				// a new session needs a window; drop it after the move
+				placeholder, err = tmux("new-session", "-d", "-P", "-F", "#{window_id}", "-s", w.Sess)
+				if err != nil {
+					continue
+				}
+			}
+			if _, err := tmux("move-window", "-d", "-s", id, "-t", "="+w.Sess+":"); err != nil {
+				continue
+			}
+			tmux("rename-window", "-t", id, w.Name)
+			if placeholder != "" {
+				tmux("kill-window", "-t", placeholder)
+			}
+		}
+	}
 }
 
 func startIfPresent(f string) {
@@ -199,17 +287,18 @@ func cmdWatch() error {
 	if err := initDirs(); err != nil {
 		return err
 	}
-	todo := filepath.Join(tasksDir, "todo")
+	migrateLegacyWindows()
+	dir := filepath.Join(tasksDir, "active")
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
 		return err
 	}
 	defer w.Close()
-	if err := w.Add(todo); err != nil {
+	if err := w.Add(dir); err != nil {
 		return err
 	}
-	fmt.Println("watching " + todo)
-	existing, _ := filepath.Glob(filepath.Join(todo, "*.md"))
+	fmt.Println("watching " + dir)
+	existing, _ := filepath.Glob(filepath.Join(dir, "*.md"))
 	for _, f := range existing {
 		startIfPresent(f)
 	}
@@ -283,7 +372,7 @@ func cmdUp() error {
 	}
 	defer lf.Close()
 	cmd := exec.Command(exe, "watch")
-	cmd.Env = append(os.Environ(), "CLAUDEBAN_HOME="+home, "CLAUDEBAN_SESSION="+tmuxSess)
+	cmd.Env = append(os.Environ(), "CLAUDEBAN_HOME="+home, "CLAUDEBAN_SESSION="+legacySess)
 	cmd.Stdout, cmd.Stderr = lf, lf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
