@@ -21,6 +21,26 @@ Inside `active` the board shows `todo` (no session yet), `progress` (Claude is w
    A *scratch task* has no project: `project` is `<claudeban-home>/scratch/<name>/`, `worktree: false`, and there is no git repo or branch. Use that directory freely for notes and files, and skip commit/push/worktree steps unless the user asks for them (for example `git init` in it).
 7. Do not commit, push or open PRs unless the task says so.
 
+## Jira
+
+A task that comes from Jira has `jira: <issue URL>` in its frontmatter (for example `https://acme.atlassian.net/browse/ABC-123`). If the field is missing but the name starts with a Jira key, ask the user once for the URL and store it with `claudeban set <name> jira <url>`. Without a `jira` field, skip this section.
+
+Use the Atlassian tools. The URL's hostname is the `cloudId`; use the Atlassian connector that can access that site.
+
+**Status.** Move the issue with `transitionJiraIssue` and `targetStatus` (it reports the status it landed in):
+- When you start working on the task (first time in this session): the "in progress" status, usually `In Progress`.
+- When you move the task to `review`: a review status (`In Review`, `Review`, `Code Review`) when the workflow has one; otherwise leave it.
+- When you move the task to `done`: the done status (`Done`, `Closed`, `Resolved`).
+If you cannot tell which status fits, list the transitions and ask the user once. Log the outcome (`claudeban log <name> "jira: status -> In Progress"`). A failed transition is not a reason to stop the task; report it.
+
+**Worklog comment.** The issue has one comment that mirrors the worklog; `claudeban jira-comment <name>` prints its full body (claudeban's own lines such as state changes, sessions and worktrees are left out). Keep it up to date: after you log something, and at the latest before you stop to wait for the user or move the task, update the comment:
+1. Run `claudeban jira-comment <name>` and use its output unchanged as `commentBody` (markdown).
+2. If `jira_comment` in the frontmatter is empty, this is the first post: show the user the body and ask for confirmation before you post it. Post it with `addOrEditJiraIssueComment` (no `commentId`), then store the returned id: `claudeban set <name> jira_comment <id>`.
+3. If `jira_comment` is set, edit that comment (pass `commentId`) with the new full body. No confirmation is needed for these updates.
+4. If the comment was deleted in Jira (edit fails as not found), clear the id with `claudeban set <name> jira_comment ""` and post a new one after confirmation.
+
+Write log messages so they make sense to colleagues who read the Jira issue: what changed and why, not internal tool details.
+
 ## Closing a task
 
 When the user says the task is finished (e.g. "klaar", "done", "sluit af"), do not act yet. Ask these three questions in one message (use AskUserQuestion when available):
@@ -42,7 +62,7 @@ If you are told the task was moved back to `active`, re-read the worklog for new
 
 ## Creating tasks
 
-`claudeban new -n <name> [-p <project-dir>] [-s drafts|active] [-t "<title>"] -d "<description>"`
+`claudeban new -n <name> [-p <project-dir>] [-j <jira-url>] [-s drafts|active] [-t "<title>"] -d "<description>"`
 
 - `name`: short id plus a few words of title, such as `ABC-123 fix login redirect`; it must be unique. The board and the tmux window show only the name, so it must tell the user what the task is about. Keep it under ~40 characters and avoid `:` and quotes.
 - `project`: the directory the session will run in. Omit `-p` for a scratch task: a session not tied to any project or branch, running in its own directory under `scratch/`. Use this for research, questions, notes or one-off work.
@@ -64,7 +84,7 @@ When the user asks for a draft of a task, do not create the file right away. A d
    - Dependencies: other tasks, access, credentials, decisions still open.
    - Whether the session may commit, push or open a PR.
 3. **Ask once, only what is missing.** Put all open questions in one message (use AskUserQuestion when available), each with a recommended default you derived from the source. Do not ask what the issue or the code already answers. If nothing is unclear, skip the questions and show the draft.
-4. **Create the draft** with `claudeban new` in state `drafts`, never `active` unless the user says to start it. Make `name` the Jira key (when there is one) followed by a short title, for example `ABC-123 fix login redirect`, so the overview is readable. The same name is used for `claudeban log` and `claudeban move`; quote it.
+4. **Create the draft** with `claudeban new` in state `drafts`, never `active` unless the user says to start it. Make `name` the Jira key (when there is one) followed by a short title, for example `ABC-123 fix login redirect`, so the overview is readable. Pass the issue URL with `-j` so the session can update Jira. The same name is used for `claudeban log` and `claudeban move`; quote it.
 5. **Write the description** so it stands alone: goal, context and a link or key to the source, constraints, relevant files, open points, definition of done. Quote requirements from the source instead of paraphrasing them loosely. List unresolved assumptions under "Open points" so the working session asks about them.
 6. **Report** the path and a 2-3 line summary. Tell the user which assumptions you made, and that moving it to `active` starts a session.
 

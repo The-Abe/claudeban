@@ -11,8 +11,10 @@ import (
 
 const usage = `usage: claudeban <command>
   init                          create the tasks directories
-  new -n NAME [-p DIR] [-s STATE] [-t TITLE] [-d DESC] [--no-worktree]   create a task (no -p: scratch dir; default state: drafts; description may come from stdin)
+  new -n NAME [-p DIR] [-j JIRA_URL] [-s STATE] [-t TITLE] [-d DESC] [--no-worktree]   create a task (no -p: scratch dir; default state: drafts; description may come from stdin)
   log <task> <message>          append a timestamped worklog entry
+  set <task> <key> <value>      set a frontmatter field (jira, jira_comment)
+  jira-comment <task>           print the worklog for the Jira comment (claudeban's own lines left out)
   move <task> <state>           move a task (drafts active review done)
   status                        list all tasks per state
   watch                         watch active/ and start Claude sessions for new tasks (foreground)
@@ -54,6 +56,23 @@ func main() {
 		f, err := findTask(rest[0])
 		check(err)
 		check(logTo(f, strings.Join(rest[1:], " ")))
+	case "set":
+		if len(rest) != 3 {
+			die("usage: claudeban set <task> <key> <value>")
+		}
+		if !settable[rest[1]] {
+			die("key '%s' cannot be set (allowed: jira, jira_comment)", rest[1])
+		}
+		f, err := findTask(rest[0])
+		check(err)
+		check(setFM(f, rest[1], rest[2]))
+	case "jira-comment":
+		if len(rest) != 1 {
+			die("usage: claudeban jira-comment <task>")
+		}
+		f, err := findTask(rest[0])
+		check(err)
+		fmt.Print(jiraComment(f))
 	case "move":
 		if len(rest) != 2 {
 			die("usage: claudeban move <task> <state>")
@@ -89,7 +108,7 @@ func main() {
 }
 
 func cmdNew(args []string) {
-	var name, project, desc, title string
+	var name, project, desc, title, jira string
 	state, worktree := "drafts", "auto"
 	for i := 0; i < len(args); i++ {
 		next := func() string {
@@ -106,6 +125,8 @@ func cmdNew(args []string) {
 			project = next()
 		case "-s", "--state":
 			state = normState(next())
+		case "-j", "--jira":
+			jira = next()
 		case "-t", "--title":
 			title = next()
 		case "-d", "--description":
@@ -117,7 +138,7 @@ func cmdNew(args []string) {
 		}
 	}
 	if name == "" {
-		die("usage: claudeban new -n NAME [-p PROJECT_DIR] [-s STATE] [-t TITLE] [-d DESCRIPTION] [--no-worktree]")
+		die("usage: claudeban new -n NAME [-p PROJECT_DIR] [-j JIRA_URL] [-s STATE] [-t TITLE] [-d DESCRIPTION] [--no-worktree]")
 	}
 	if !validState(state) {
 		die("invalid state '%s'", state)
@@ -143,6 +164,9 @@ func cmdNew(args []string) {
 	}
 	f, err := createTask(name, project, title, desc, state, worktree)
 	check(err)
+	if jira != "" {
+		check(setFM(f, "jira", jira))
+	}
 	fmt.Println(f)
 }
 

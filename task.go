@@ -243,3 +243,38 @@ func projectLabel(project string) string {
 	}
 	return filepath.Base(project)
 }
+
+// settable are the frontmatter keys that "claudeban set" may change.
+var settable = map[string]bool{"jira": true, "jira_comment": true}
+
+// systemLog matches worklog entries written by claudeban itself (state
+// changes, sessions, windows, worktrees); they stay out of the Jira comment.
+var systemLog = regexp.MustCompile(`^(created in |moved to |worktree |started session |resumed session |resumed in existing tmux window|restored window |prompted session |ERROR: .*not started)`)
+
+var logEntry = regexp.MustCompile(`^- (\d{4}-\d{2}-\d{2} \d{2}:\d{2}):\d{2}: (.*)$`)
+
+// jiraComment renders the task's worklog for its Jira comment: one bullet per
+// entry, minus claudeban's own entries.
+func jiraComment(file string) string {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return ""
+	}
+	_, log, _ := strings.Cut(string(b), "\n## Worklog\n")
+	var out []string
+	keep := false
+	for _, l := range strings.Split(log, "\n") {
+		if m := logEntry.FindStringSubmatch(l); m != nil {
+			keep = !systemLog.MatchString(m[2])
+			if keep {
+				out = append(out, "- "+m[1]+": "+m[2])
+			}
+		} else if keep && strings.TrimSpace(l) != "" {
+			out = append(out, "  "+l) // continuation of a multi-line entry
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return "**Claudeban worklog** (updated automatically)\n\n" + strings.Join(out, "\n") + "\n"
+}
