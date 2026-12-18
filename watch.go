@@ -139,7 +139,7 @@ func startTask(f string) {
 }
 
 // openWindow creates the task window in its project session (created when
-// missing): cmd in the top pane, a shell below.
+// missing): cmd in the left pane, a shell on the right (50/50).
 func openWindow(w tmuxWin, workdir, cmd string) error {
 	full := cmd + `; exec "${SHELL:-sh}"`
 	var wid string
@@ -153,7 +153,7 @@ func openWindow(w tmuxWin, workdir, cmd string) error {
 		return fmt.Errorf("tmux: could not create window %s: %v", w, err)
 	}
 	tmux("set-window-option", "-t", wid, "automatic-rename", "off")
-	tmux("split-window", "-d", "-v", "-l", "25%", "-t", wid, "-c", workdir)
+	tmux("split-window", "-d", "-h", "-l", "50%", "-t", wid, "-c", workdir)
 	return nil
 }
 
